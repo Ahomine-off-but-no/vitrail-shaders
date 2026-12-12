@@ -19,7 +19,6 @@ what the next one holds.
   `+mc26.4` beside `+mc26.2` and `+mc26.3`, and each still refuses to load under a game it was
   not built for. The moves the game made inside its graphics API are carried by the per-game
   sources, so nothing a pack sees changed with the game.
-
 ### Fixed
 
 - **The world follows the camera again on Sodium 0.9.3-beta.2 and later.** Those releases stopped
@@ -44,6 +43,19 @@ what the next one holds.
   the level not assigned to it. The game's own extraction then read the tick rate manager of a level
   that was not there and the frame crashed, naming a defect of the handover nowhere in the trace:
   now the camera answers as an unfrozen one would and the frame carries on to whatever is still wrong.
+- **The far terrain is drawn by the pack again on Distant Horizons 3.4.0.** That mod's 3.4.0
+  update moved the place its terrain renderer is kept, so the takeover quietly never happened:
+  no line was said and no warning given, and with a pack loaded the LODs disappeared entirely,
+  the pack's `dh_terrain` and `dh_water` never drawing and Distant Horizons' own image never
+  reaching the screen. The takeover now stands where 3.4.0's render definition reads that
+  renderer from, its opaque half is read as the one geometry it always was rather than the two
+  that mod now asks for it as, and its vertices - eight bytes wider from that version - are
+  read at the stride its definition declares, so every Distant Horizons from 3.2 up is served.
+- **Complementary no longer logs two shader errors when Distant Horizons' rendering is switched
+  off.** With that mod installed and its rendering off, loading the pack could log
+  `'dhProjection' : undeclared identifier` for its two far terrain programs, which nothing
+  draws in that state. Those programs are now left alone until Distant Horizons draws.
+
 
 ## 0.13.0-beta
 
