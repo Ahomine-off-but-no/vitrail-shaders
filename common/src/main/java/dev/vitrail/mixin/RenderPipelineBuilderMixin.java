@@ -44,8 +44,14 @@ public abstract class RenderPipelineBuilderMixin {
 	/**
 	 * Two functions read as one where this engine is building and the device parts its attachments,
 	 * which is the comparison the refusal hangs off and the only thing here that moves.
+	 * <p>
+	 * <strong>Nothing applies this on 26.4</strong>, which moved the comparison out of the builder
+	 * and into {@code PipelineValidator.validatePipelineCreateInfo}; the same handler lives there as
+	 * {@code PipelineValidatorMixin.vitrail$blendApart} on that game. {@code require} is nought rather
+	 * than one so that this shared source applies where the builder still asks and is simply absent
+	 * where it does not, rather than failing the build for the two older games.
 	 */
-	@WrapOperation(method = "build()Lcom/mojang/blaze3d/pipeline/RenderPipeline;", require = 1,
+	@WrapOperation(method = "build()Lcom/mojang/blaze3d/pipeline/RenderPipeline;", require = 0,
 			at = @At(value = "INVOKE", target = "Ljava/util/Optional;equals(Ljava/lang/Object;)Z"))
 	private boolean vitrail$blendApart(Optional<BlendFunction> current, Object last,
 			Operation<Boolean> original) {

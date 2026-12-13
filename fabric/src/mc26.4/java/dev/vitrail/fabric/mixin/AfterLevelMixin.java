@@ -23,8 +23,7 @@ public abstract class AfterLevelMixin {
 					target = "Lnet/minecraft/client/renderer/LevelRenderer;"
 							+ "render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Z"
 							+ "Lnet/minecraft/client/renderer/state/level/CameraRenderState;"
-							+ "Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;"
-							+ "Lorg/joml/Vector4f;ZZ)V",
+							+ "Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Z)V",
 					shift = At.Shift.AFTER),
 			require = 1)
 	private void vitrail$afterLevel(CallbackInfo ci) {

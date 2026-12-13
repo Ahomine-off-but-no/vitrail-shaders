@@ -133,7 +133,7 @@ public abstract class CloudRendererMixin {
 	private void vitrail$pipeline(RenderPass pass, CompiledRenderPipeline compiled,
 			Operation<Void> original) {
 		RenderPipeline ours = this.vitrail$pipeline;
-		CompiledRenderPipeline chosen = ours == null ? null : GraphicsApi.compiledFor(ours);
+		CompiledRenderPipeline chosen = ours == null ? null : GraphicsApi.compiledFor(ours, pass);
 		original.call(pass, chosen == null ? compiled : chosen);
 	}
 

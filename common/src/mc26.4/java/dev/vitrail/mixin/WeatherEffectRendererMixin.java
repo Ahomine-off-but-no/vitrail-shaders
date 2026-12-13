@@ -8,6 +8,7 @@ import dev.vitrail.render.WeatherDraw;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
@@ -16,6 +17,8 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import net.minecraft.client.renderer.WeatherEffectRenderer;
+import net.minecraft.client.renderer.oit.OitStage;
+import net.minecraft.client.renderer.pipeline.variant.ParticleRenderPipelineVariant;
 import net.minecraft.client.renderer.state.level.WeatherRenderState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -48,36 +51,20 @@ import org.jspecify.annotations.Nullable;
  * The refusal and the image each turn into a picture with nothing in the log when they are lost: two
  * curtains in the air, or the curtain drawn with the wrong image.
  * <p>
- * <strong>The 26.4 half.</strong> The renderer no longer opens a pass or picks between two
- * pipelines. It builds its buffer in {@code prepare}, ahead of the level's pass, and draws in a
- * private {@code render} that both the classic {@code render}, handed the level's one pass
- * ({@link LevelPass}) and the game's {@code WEATHER} pipeline, and the order independent
- * {@code renderOit} call. So the hooks sit on that private method and on {@code renderWeather} under
- * it: the pass it is handed is replaced at its first use, which is past its own test for a buffer and a column to draw, the point
- * 26.2's renderer opened its pass at, and the pipeline it chose is its third argument where 26.2 read
- * it off a local. The pack's pass is opened as 26.2 opened it, through {@link GeometryHold}, on the
- * images the level's pass draws into, which steps the level's pass aside, and it is closed where the
- * method returns, as 26.2's renderer closed its own. A pipeline is set compiled here and an image is
- * bound with {@code setUniform}, so the two swaps speak those. The order independent draw reaches
- * all of it with the order independent pass and pipeline, which serve nothing, and keeps its own.
- * <p>
- * <strong>Two things of 26.2's are done otherwise.</strong> NeoForge no longer widens the method
- * into a second one on this game, so there is one descriptor to name and not two. And
- * {@code rain.depth} cannot move the game's choice: 26.2 added it to the game's own question before
- * the game picked between the weather pipeline that writes depth and the one that does not, and
- * 26.3 keeps the second alone, the first having gone with the transparency chain that asked for it.
- * So the pack's program is made from the one that writes depth, which {@link GamePipelines} builds
- * again out of the same snippet, and the game's own weather, where the pack serves none, is left as
- * the game draws it.
+ * <strong>The 26.4 half.</strong> The renderer no longer picks its pipeline out of a parameter: the
+ * third argument is the {@link OitStage} it is drawing through, and the pipeline is built inside the
+ * method by {@code RenderPipelines.particle}, one instance per stage. So the game's pipeline is read
+ * off the {@code RenderSystem.getCompiledPipeline} call that the method makes - which is also where
+ * the game's own instance is swapped for the pack's - and the pack's program is shaped from it. Where
+ * the pack asks for {@code rain.depth} the shape comes from
+ * {@link GamePipelines#weatherDepthWrite()} instead, since this game no longer keeps a depth-writing
+ * weather pipeline of its own. The pass replacement, the texture hook and the refusal are as they
+ * were: same method, same descriptor but for the third parameter.
  */
 @Mixin(WeatherEffectRenderer.class)
 public abstract class WeatherEffectRendererMixin {
 
-
-	/**
-	 * The pipeline the curtain is drawn with, or null for the game's own. A field of the mixin and
-	 * not a static: the renderer is one object and its draw does not overlap with itself.
-	 */
+	/** The pipeline the curtain is drawn with, or null for the game's own. */
 	@Unique
 	private @Nullable RenderPipeline vitrail$pipeline;
 
@@ -96,7 +83,7 @@ public abstract class WeatherEffectRendererMixin {
 	 */
 	@Inject(method = "render(Lnet/minecraft/client/renderer/state/level/WeatherRenderState;"
 			+ "Lcom/mojang/renderpearl/api/commands/RenderPass;"
-			+ "Lcom/mojang/blaze3d/pipeline/RenderPipeline;)V",
+			+ "Lnet/minecraft/client/renderer/oit/OitStage;)V",
 			require = 1, at = @At("HEAD"), cancellable = true)
 	private void vitrail$refuse(CallbackInfo callback) {
 		if (!WeatherDraw.draws()) {
@@ -106,16 +93,17 @@ public abstract class WeatherEffectRendererMixin {
 
 	/**
 	 * Prepares the pack's program and hands the renderer the pass it wants instead of the level's.
-	 *
-	 * @param game the pipeline the renderer was handed, out of which the blend, the depth window, the
-	 *             culling and the topology of ours are read
+	 * <p>
+	 * The pipeline the game is drawing with is worked out here rather than read off the method: the
+	 * family caches on its parameters record, so asking for the same parameters the renderer asks for
+	 * hands back the very instance it will draw with, and the pack's program is made from that.
 	 */
 	@ModifyVariable(method = "render(Lnet/minecraft/client/renderer/state/level/WeatherRenderState;"
 			+ "Lcom/mojang/renderpearl/api/commands/RenderPass;"
-			+ "Lcom/mojang/blaze3d/pipeline/RenderPipeline;)V",
+			+ "Lnet/minecraft/client/renderer/oit/OitStage;)V",
 			require = 1, argsOnly = true, at = @At(value = "LOAD", ordinal = 0))
-	private RenderPass vitrail$open(RenderPass pass, WeatherRenderState state, RenderPass handed,
-			RenderPipeline game) {
+	private RenderPass vitrail$open(RenderPass pass,
+			@Local(argsOnly = true) OitStage oitStage) {
 		this.vitrail$pipeline = null;
 		this.vitrail$opened = null;
 
@@ -123,8 +111,15 @@ public abstract class WeatherEffectRendererMixin {
 			return pass;
 		}
 
+		// The pipeline the game itself is drawing with, worked out the same way its own method
+		// works it out. The family caches on its parameters, so this is the very instance the
+		// renderer will ask the cache for a few lines below.
+		RenderPipeline game = net.minecraft.client.renderer.pipeline.RenderPipelines.particle(
+				new net.minecraft.client.renderer.pipeline.RenderPipelines.ParticleParameters(
+						ParticleRenderPipelineVariant.WEATHER, oitStage));
+
 		// The pipeline the pack's program is made from: the one that writes depth where the pack
-		// asks for it, which the game would have picked on 26.2 and no longer keeps.
+		// asks for it, which this game would have picked on 26.2 and no longer keeps.
 		RenderPipeline asked = WeatherDraw.depth() ? GamePipelines.weatherDepthWrite() : game;
 		this.vitrail$pipeline = WeatherDraw.element(asked, level.colour(), level.depth());
 		RenderPassDescriptor descriptor =
@@ -145,7 +140,7 @@ public abstract class WeatherEffectRendererMixin {
 	 */
 	@Inject(method = "render(Lnet/minecraft/client/renderer/state/level/WeatherRenderState;"
 			+ "Lcom/mojang/renderpearl/api/commands/RenderPass;"
-			+ "Lcom/mojang/blaze3d/pipeline/RenderPipeline;)V",
+			+ "Lnet/minecraft/client/renderer/oit/OitStage;)V",
 			require = 1, at = @At("RETURN"))
 	private void vitrail$close(CallbackInfo callback) {
 		RenderPass opened = this.vitrail$opened;
@@ -156,16 +151,20 @@ public abstract class WeatherEffectRendererMixin {
 		}
 	}
 
+	/**
+	 * Swaps the game's compiled pipeline for the pack's where the renderer sets it, and remembers
+	 * which pipeline the game asked for so {@link #vitrail$open} can shape the pack's from it.
+	 */
 	@WrapOperation(method = "render(Lnet/minecraft/client/renderer/state/level/WeatherRenderState;"
 			+ "Lcom/mojang/renderpearl/api/commands/RenderPass;"
-			+ "Lcom/mojang/blaze3d/pipeline/RenderPipeline;)V",
+			+ "Lnet/minecraft/client/renderer/oit/OitStage;)V",
 			require = 1, at = @At(value = "INVOKE",
 					target = "Lcom/mojang/renderpearl/api/commands/RenderPass;setPipeline("
 							+ "Lcom/mojang/renderpearl/api/pipeline/CompiledRenderPipeline;)V"))
-	private void vitrail$pipeline(RenderPass pass, CompiledRenderPipeline compiled,
+	private void vitrail$setPipeline(RenderPass pass, CompiledRenderPipeline compiled,
 			Operation<Void> original) {
 		RenderPipeline ours = this.vitrail$pipeline;
-		CompiledRenderPipeline chosen = ours == null ? null : GraphicsApi.compiledFor(ours);
+		CompiledRenderPipeline chosen = ours == null ? null : GraphicsApi.compiledFor(ours, pass);
 		original.call(pass, chosen == null ? compiled : chosen);
 	}
 

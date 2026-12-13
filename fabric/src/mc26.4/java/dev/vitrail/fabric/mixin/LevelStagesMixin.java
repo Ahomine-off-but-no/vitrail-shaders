@@ -21,7 +21,9 @@ import org.spongepowered.asm.mixin.injection.At;
  * The 26.4 half. The phases moved out of the main pass's runnable into two methods of their own,
  * {@code executeSolid} and {@code executeClassicTransparency}, which draw into the one pass the
  * runnable opened; NeoForge's patch posts its three events from those two methods, between the very
- * calls wrapped here. The wraps run the call and then the stage, because every one of these stages
+ * calls wrapped here. {@code ChunkSectionsToRender.renderGroup} also took two arguments the phase
+ * method did not have before: the improved fog textures the sections may draw through, and a second
+ * flag beside the wireframe one. The wraps run the call and then the stage, because every one of these stages
  * is an "after", and each stage ends the level's pass itself before it records anything.
  */
 @Mixin(LevelRenderer.class)
@@ -33,12 +35,15 @@ public abstract class LevelStagesMixin {
 							+ "renderGroup(Lnet/minecraft/client/renderer/chunk/ChunkSectionLayerGroup;"
 							+ "Lcom/mojang/renderpearl/api/commands/RenderPass;"
 							+ "Lcom/mojang/renderpearl/api/textures/GpuSampler;"
-							+ "Lcom/mojang/renderpearl/api/textures/GpuTextureView;Z)V"),
+							+ "Lcom/mojang/renderpearl/api/textures/GpuTextureView;"
+							+ "Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender$ImprovedFogTextures;"
+							+ "ZZ)V"),
 			require = 1)
 	private void vitrail$afterOpaqueBlocks(ChunkSectionsToRender sections,
 			ChunkSectionLayerGroup group, RenderPass pass, GpuSampler sampler, GpuTextureView atlas,
-			boolean wireframe, Operation<Void> original) {
-		original.call(sections, group, pass, sampler, atlas, wireframe);
+			ChunkSectionsToRender.ImprovedFogTextures fog, boolean wireframe, boolean alternative,
+			Operation<Void> original) {
+		original.call(sections, group, pass, sampler, atlas, fog, wireframe, alternative);
 		EngineStages.afterOpaqueBlocks();
 	}
 

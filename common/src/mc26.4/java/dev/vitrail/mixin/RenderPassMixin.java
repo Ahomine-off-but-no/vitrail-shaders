@@ -48,12 +48,16 @@ public abstract class RenderPassMixin {
 			return compiled;
 		}
 
-		RenderPipeline chosen = ParticleDraw.pipeline((RenderPass) (Object) this, game);
-		if (chosen == game) {
-			return compiled;
-		}
+		RenderPass self = (RenderPass) (Object) this;
+		RenderPipeline chosen = ParticleDraw.pipeline(self, game);
 
-		CompiledRenderPipeline ours = GraphicsApi.compiledFor(chosen);
+		// Resolved against the subpass this pass is really in, and NOT short-circuited on the swap
+		// having picked the game's own description. That short circuit was the crash: the pipeline
+		// handed in was this engine's, compiled for whatever subpass it was compiled for - the guess
+		// made before any pass existed, or the pass of the frame before - and returning it untouched
+		// let the game compare it against this pass a few lines below and refuse the pair by name.
+		// The description being the right one says nothing about the subpass being the right one.
+		CompiledRenderPipeline ours = GraphicsApi.compiledFor(chosen, self);
 		return ours == null ? compiled : ours;
 	}
 

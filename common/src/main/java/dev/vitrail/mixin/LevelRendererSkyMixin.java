@@ -3,11 +3,12 @@ package dev.vitrail.mixin;
 import dev.vitrail.platform.PatchedMethods;
 import dev.vitrail.render.SkyDraw;
 
-import com.llamalad7.mixinextras.sugar.Local;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.world.level.material.FogType;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -46,15 +47,28 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class LevelRendererSkyMixin {
 
 	/**
+	 * The renderer's own state, which 26.4 reads the camera out of inside {@code addSkyPass} rather
+	 * than taking it as an argument.
+	 */
+	@Shadow
+	private LevelRenderState levelRenderState;
+
+	/**
 	 * The fluid alone, because the method this is at the head of already leaves out the two cases the
 	 * game itself refuses a sky for, powder snow and lava, and the mob effect that blinds the camera.
 	 * Water is the whole of what Sodium's own answer adds to those.
 	 */
-	@Inject(method = { PatchedMethods.SKY_PASS, PatchedMethods.SKY_PASS_WIDENED },
-			require = 1, at = @At("HEAD"), cancellable = true)
-	private void vitrail$sky(CallbackInfo callback,
-			@Local(argsOnly = true) CameraRenderState cameraState) {
-		if (cameraState.fogType != FogType.NONE && !SkyDraw.serves()) {
+	@Inject(method = { PatchedMethods.SKY_PASS_26_4, PatchedMethods.SKY_PASS,
+			PatchedMethods.SKY_PASS_WIDENED },
+			require = 0, at = @At("HEAD"), cancellable = true)
+	private void vitrail$sky(CallbackInfo callback) {
+		if (SkyDraw.serves()) {
+			return;
+		}
+
+		LevelRenderState state = this.levelRenderState;
+		CameraRenderState cameraState = state == null ? null : state.cameraRenderState;
+		if (cameraState != null && cameraState.fogType != FogType.NONE) {
 			callback.cancel();
 		}
 	}

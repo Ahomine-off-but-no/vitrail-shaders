@@ -286,6 +286,25 @@ final class SceneSeed {
 
 	private final RenderPipeline pipeline;
 
+	/**
+	 * The pass shape of the two pipelines beside it: the format of every colour attachment their pass
+	 * carries, in the order their colour states declare them.
+	 * <p>
+	 * Kept as formats and not as a layout because a layout is the newer game's to make and this class
+	 * is shared with the two that have none. What each half of {@link GraphicsApi} does with them is
+	 * its own business; on the newest, a pass is opened against a layout and a pipeline is compiled
+	 * against one of its subpasses, and the two have to declare the same attachments. A derivation
+	 * from the description alone cannot say that: the backend sizes the blend-state array from the
+	 * subpass while filling it from the pipeline's own colour states, so a seed declaring one target
+	 * against the game's two-attachment colour-and-depth layout is an index out of bounds thrown out
+	 * of the driver call, which stops the pack.
+	 * <p>
+	 * Colour-only, with no depth attachment, because neither pass is opened with one: the seed's is
+	 * opened through {@code openPass} onto a colour alone, and the emptying pass builds a descriptor
+	 * of colour attachments and a render area.
+	 */
+	private final GpuFormat[] passFormats;
+
 	/** The pass that empties the rest of the gbuffer, or null when there is none to empty. */
 	private final RenderPipeline empties;
 
@@ -343,6 +362,22 @@ final class SceneSeed {
 				.build();
 
 		this.empties = this.extras.isEmpty() ? null : emptiesPipeline(this.extras);
+
+		// The pass shape of both pipelines above, in the order their colour states are declared: the
+		// seed's own target first, then one per target the emptying pass writes. Colour-only, with no
+		// depth attachment, because neither pass is opened with one.
+		//
+		// Kept as formats rather than as a layout because a layout is 26.4's to make and this class
+		// is shared with the two games that have none: each of those GraphicsApi halves turns these
+		// into whatever its own game asks a device for.
+		int count = this.extras.isEmpty() ? 1 : this.extras.size();
+		GpuFormat[] shapes = new GpuFormat[count];
+		shapes[0] = destination;
+		for (int slot = 1; slot < count; slot++) {
+			shapes[slot] = this.extras.get(slot).format();
+		}
+
+		this.passFormats = shapes;
 	}
 
 	/**
@@ -431,7 +466,11 @@ final class SceneSeed {
 
 	/** Called every frame: a resource reload empties the pipeline cache. */
 	boolean prepare(GpuDevice device) {
-		if (!GraphicsApi.valid(GraphicsApi.compile(device, this.pipeline, this.source))) {
+		// Compiled against the pass shape this seed really draws in, which is handed down rather than
+		// derived. On the newest game the derivation answers with the game's own colour-and-depth
+		// layout, and a pipeline declaring one target against a two-attachment subpass is an index out
+		// of bounds thrown out of the driver call, which stops the whole pack.
+		if (!GraphicsApi.valid(GraphicsApi.compile(device, this.pipeline, this.source, this.passFormats))) {
 			if (!this.reported) {
 				this.reported = true;
 				Vitrail.logger().error("The scene seed did not compile, {} keeps its clear colour",
@@ -442,7 +481,8 @@ final class SceneSeed {
 		}
 
 		this.emptying = this.empties != null
-				&& GraphicsApi.valid(GraphicsApi.compile(device, this.empties, this.source));
+				&& GraphicsApi.valid(GraphicsApi.compile(device, this.empties, this.source,
+						this.passFormats));
 
 		// The scene still goes in when the second pass will not compile: half a repair is what the
 		// seed did before that pass existed and it is worth more than no picture at all. Said all

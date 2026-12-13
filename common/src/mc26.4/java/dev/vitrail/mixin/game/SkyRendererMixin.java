@@ -106,33 +106,6 @@ public abstract class SkyRendererMixin {
 	}
 
 	/**
-	 * Makes the game's sky pass one that can step aside, while a pack serves the sky. Otherwise the
-	 * pass is the game's own and nothing below reaches it.
-	 */
-	@WrapOperation(method = "render", require = 1,
-			at = @At(value = "INVOKE",
-					target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;createRenderPass("
-							+ "Ljava/util/function/Supplier;"
-							+ "Lcom/mojang/renderpearl/api/pipeline/RenderPassLayout;"
-							+ "Lcom/mojang/renderpearl/api/textures/GpuTextureView;"
-							+ "Ljava/util/Optional;"
-							+ "Lcom/mojang/renderpearl/api/textures/GpuTextureView;"
-							+ "Ljava/util/OptionalDouble;"
-							+ ")Lcom/mojang/renderpearl/api/commands/RenderPass;"))
-	private RenderPass vitrail$skyPass(CommandEncoder encoder, Supplier<String> label,
-			RenderPassLayout layout, GpuTextureView colour, Optional<?> clearColour, @Nullable GpuTextureView depth,
-			OptionalDouble clearDepth, Operation<RenderPass> original) {
-		RenderPass first = original.call(encoder, label, layout, colour, clearColour, depth, clearDepth);
-		if (!SkyDraw.serves()) {
-			return first;
-		}
-
-		// Opened again with nothing emptied, which is what the first opening did too.
-		return LevelPass.open(first, colour, depth, () -> original.call(encoder, label, layout, colour,
-				Optional.empty(), depth, OptionalDouble.empty()));
-	}
-
-	/**
 	 * Takes the pack's own body away where its sky program draws its own sun, as the 26.2 twin does.
 	 */
 	@Inject(method = "renderSun", at = @At("HEAD"), cancellable = true, require = 1)
@@ -158,9 +131,9 @@ public abstract class SkyRendererMixin {
 	 * the pass on to the one that draws them.
 	 */
 	@WrapOperation(
-			method = {"renderSkyDisc", "renderDarkDisc", "renderStars", "renderSunriseAndSunset",
+			method = {"renderSkyDisc", "renderStars", "renderSunriseAndSunset",
 					"renderSun", "renderMoon", "renderEndFlash"},
-			require = 7,
+			require = 6,
 			at = @At(value = "INVOKE",
 					target = "Lnet/minecraft/client/renderer/DynamicGpuData;writeTransform("
 							+ "Lorg/joml/Matrix4f;Lorg/joml/Vector4f;"
@@ -190,12 +163,6 @@ public abstract class SkyRendererMixin {
 			at = @At(value = "LOAD", ordinal = 0))
 	private RenderPass vitrail$disc(RenderPass pass) {
 		return vitrail$piece(pass, "Sky disc");
-	}
-
-	@ModifyVariable(method = "renderDarkDisc", require = 1, argsOnly = true,
-			at = @At(value = "LOAD", ordinal = 0))
-	private RenderPass vitrail$dark(RenderPass pass) {
-		return vitrail$piece(pass, "Sky dark");
 	}
 
 	@ModifyVariable(method = "renderStars", require = 1, argsOnly = true,
@@ -230,8 +197,8 @@ public abstract class SkyRendererMixin {
 		});
 	}
 
-	@Inject(method = {"renderSkyDisc", "renderDarkDisc", "renderStars", "renderSunriseAndSunset",
-			"renderEndSky", "drawCelestialBody"}, require = 6, at = @At("RETURN"))
+	@Inject(method = {"renderSkyDisc", "renderStars", "renderSunriseAndSunset",
+			"renderEndSky", "drawCelestialBody"}, require = 5, at = @At("RETURN"))
 	private void vitrail$done(CallbackInfo callback) {
 		RenderPass opened = this.vitrail$opened;
 		this.vitrail$opened = null;
@@ -245,16 +212,16 @@ public abstract class SkyRendererMixin {
 	}
 
 	@WrapOperation(
-			method = {"renderSkyDisc", "renderDarkDisc", "renderStars", "renderSunriseAndSunset",
+			method = {"renderSkyDisc", "renderStars", "renderSunriseAndSunset",
 					"renderEndSky", "drawCelestialBody"},
-			require = 6,
+			require = 5,
 			at = @At(value = "INVOKE",
 					target = "Lcom/mojang/renderpearl/api/commands/RenderPass;setPipeline("
 							+ "Lcom/mojang/renderpearl/api/pipeline/CompiledRenderPipeline;)V"))
 	private void vitrail$setPipeline(RenderPass pass, CompiledRenderPipeline compiled,
 			Operation<Void> original) {
 		RenderPipeline ours = this.vitrail$pipeline;
-		CompiledRenderPipeline chosen = ours == null ? null : GraphicsApi.compiledFor(ours);
+		CompiledRenderPipeline chosen = ours == null ? null : GraphicsApi.compiledFor(ours, pass);
 		original.call(pass, chosen == null ? compiled : chosen);
 	}
 
@@ -273,9 +240,9 @@ public abstract class SkyRendererMixin {
 	}
 
 	@WrapOperation(
-			method = {"renderSkyDisc", "renderDarkDisc", "renderStars", "renderSunriseAndSunset",
+			method = {"renderSkyDisc", "renderStars", "renderSunriseAndSunset",
 					"renderEndSky", "drawCelestialBody"},
-			require = 6,
+			require = 5,
 			at = @At(value = "INVOKE",
 					target = "Lcom/mojang/renderpearl/api/commands/RenderPass;setVertexBuffer("
 							+ "ILcom/mojang/renderpearl/api/buffers/GpuBufferSlice;)V"))
@@ -316,7 +283,10 @@ public abstract class SkyRendererMixin {
 		}
 
 		RenderPipeline ours = SkyDraw.element(label, modelView, colour);
-		if (ours == null || GraphicsApi.compiledFor(ours) == null) {
+		// Whether this engine has a pipeline for it at all, which is the whole question here: the
+		// pass it will be set in is opened a few lines below and its subpass is not known yet, so
+		// the lookup is made against whatever was filed rather than against a guessed one.
+		if (ours == null || GraphicsApi.held(ours) == null) {
 			return pass;
 		}
 

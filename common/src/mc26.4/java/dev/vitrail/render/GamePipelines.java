@@ -1,10 +1,16 @@
 package dev.vitrail.render;
 
 import dev.vitrail.Vitrail;
-import dev.vitrail.mixin.game.RenderPipelinesAccessor;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.vitrail.compat.RenderPipelines;
+import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.resources.Identifier;
 
 import org.jspecify.annotations.Nullable;
@@ -81,16 +87,36 @@ public final class GamePipelines {
 
 	/**
 	 * The weather that writes depth, which this game no longer keeps: built as 26.2 built
-	 * {@code WEATHER_DEPTH_WRITE}, from the weather's own snippet and the depth state it carries, a
-	 * test and a write, under a location of this engine's. The game never draws with it; it is the
-	 * pipeline a pack's weather program is made from where the pack asks for {@code rain.depth}.
+	 * {@code WEATHER_DEPTH_WRITE}, under a location of this engine's. The game never draws with it;
+	 * it is the pipeline a pack's weather program is made from where the pack asks for
+	 * {@code rain.depth}.
+	 * <p>
+	 * <strong>The 26.4 half.</strong> 26.3 built it from the weather's own private snippet plus a
+	 * depth state, and 26.4 has neither the snippet nor a weather pipeline: the weather became a
+	 * variant of the particle family and every piece of the pipeline is assembled inside
+	 * {@code RenderPipelines.particle}, which offers no way to change one state of what it returns.
+	 * So the pieces are named here, exactly as that method names them, and the depth state is the
+	 * one thing replaced - tested against depth and writing it, where the game's weather is tested
+	 * against depth and writes none.
 	 */
 	public static RenderPipeline weatherDepthWrite() {
 		RenderPipeline built = weatherDepthWrite;
 		if (built == null) {
-			built = RenderPipeline.builder(RenderPipelinesAccessor.vitrail$weatherSnippet())
+			built = RenderPipeline.builder(net.minecraft.client.renderer.pipeline.RenderPipelines.GLOBALS_SNIPPET)
 					.withLocation(Identifier.fromNamespaceAndPath(Vitrail.MOD_ID,
 							"pipeline/weather_depth_write"))
+					.withVertexShader("core/particle")
+					.withFragmentShader("core/particle")
+					.withBindGroupLayout(BindGroupLayouts.PROJECTION)
+					.withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
+					.withBindGroupLayout(BindGroupLayouts.FOG)
+					.withBindGroupLayout(BindGroupLayouts.SAMPLER0)
+					.withBindGroupLayout(BindGroupLayouts.SAMPLER2)
+					.withVertexBinding(0, DefaultVertexFormat.PARTICLE)
+					.withPrimitiveTopology(PrimitiveTopology.QUADS)
+					.withCull(false)
+					.withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+					.withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
 					.build();
 			weatherDepthWrite = built;
 		}

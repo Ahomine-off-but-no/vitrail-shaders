@@ -4,6 +4,7 @@ import dev.vitrail.pack.program.TerrainPass;
 import dev.vitrail.render.GeometryHold;
 import dev.vitrail.render.LevelPass;
 import dev.vitrail.render.TerrainDraw;
+import dev.vitrail.render.TerrainSampler;
 import dev.vitrail.render.timing.RingTimings;
 import dev.vitrail.sodium.SodiumApi;
 import dev.vitrail.sodium.SodiumPasses;
@@ -127,11 +128,15 @@ public abstract class MixinDefaultChunkRenderer {
         @Inject(method = "render", at = @At("HEAD"))
         private void vitrail$chunk(ChunkRenderMatrices matrices, ChunkRenderListIterable renderLists,
                         TerrainRenderPass renderPass, CameraTransform camera, FogParameters parameters,
-                        boolean indexedRenderingEnabled, RenderPass pass, GpuSampler terrainSampler,
-                        GpuBufferSlice uniformData, GpuBuffer sectionTimeInfo, @Nullable OitStage stage,
+                        boolean indexedRenderingEnabled, RenderPass pass, GpuBufferSlice uniformData,
+                        GpuBuffer sectionTimeInfo, @Nullable OitStage stage, boolean flag,
                         CallbackInfo callback) {
                 SodiumApi.chunk(renderPass, stage);
-                TerrainDraw.sampler(terrainSampler);
+                // No atlas sampler reaches this method on 0.9.4: Sodium dropped it from the
+                // arguments, so there is no game sampler to fall back on. TerrainSampler.get() is
+                // the answer on every game - the fallback in TerrainDraw.sampler only ever mattered
+                // before a device exists - and it is the NEAREST one a pack expects.
+                TerrainDraw.sampler(TerrainSampler.get());
         }
 
         /**
@@ -161,8 +166,8 @@ public abstract class MixinDefaultChunkRenderer {
         private RenderPass vitrail$pass(RenderPass pass, ChunkRenderMatrices matrices,
                         ChunkRenderListIterable renderLists, TerrainRenderPass renderPass,
                         CameraTransform camera, FogParameters parameters, boolean indexedRenderingEnabled,
-                        RenderPass handed, GpuSampler terrainSampler, GpuBufferSlice uniformData,
-                        GpuBuffer sectionTimeInfo, @Nullable OitStage stage) {
+                        RenderPass handed, GpuBufferSlice uniformData,
+                        GpuBuffer sectionTimeInfo, @Nullable OitStage stage, boolean flag) {
                 this.vitrail$opened = null;
                 if (stage != null || !(pass instanceof LevelPass || TerrainDraw.drawingShadow())) {
                         return pass;

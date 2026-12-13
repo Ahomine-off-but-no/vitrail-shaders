@@ -28,6 +28,7 @@
                 "DebugScreenEntriesMixin",
                 "DebugScreenEntryListMixin",
                 "GlslCompilerMixin",
+                "GpuDeviceSpvModuleMixin",
                 "MinecraftStartupGuardMixin",
                 "sodium.MixinDefaultChunkRenderer",
                 "sodium.DefaultFluidRendererMixin",

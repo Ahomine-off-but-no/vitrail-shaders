@@ -84,11 +84,41 @@ public final class GraphicsApi {
                         System.getProperty("vitrail.keepPackAcrossReload", "true"));
 
         /**
-         * Every pipeline this engine compiled, by the description it was compiled from. Concurrent
-         * because the pack-load worker compiles into it off the render thread; the value is a holder
-         * because a refusal is kept as well, and the map takes no null.
+         * Every pipeline this engine compiled, by the description it was compiled from and the
+         * subpass it was compiled for. Concurrent because the pack-load worker compiles into it off
+         * the render thread; the value is a holder because a refusal is kept as well, and the map
+         * takes no null.
+         * <p>
+         * <strong>The subpass is part of the key and not a value beside it.</strong> One description
+         * is drawn in more than one pass on this game - the terrain program is drawn in the shadow
+         * pass and again in the camera pass, whose layouts differ in the depth attachment and in the
+         * colour formats - and a compiled pipeline belongs to exactly one of them. Kept one per
+         * description, the second compile displaced the first and closed it, and the two passes then
+         * took turns rebuilding and destroying each other's pipeline every frame: the picture came out
+         * as a flicker rather than as an error. Keyed by the pair, both live at once.
          */
-        private static final Map<RenderPipeline, Held> COMPILED = new ConcurrentHashMap<>();
+        private static final Map<CompiledKey, Held> COMPILED = new ConcurrentHashMap<>();
+
+        /**
+         * The key of {@link #COMPILED}: a description and the subpass it was compiled for.
+         * <p>
+         * The subpass half is carried as {@link #keyOf}'s string rather than as the subpass itself,
+         * and it is built out of the layout's attachment formats: a pack's pass builds its descriptor
+         * afresh on every frame that draws it, so the layout instance it runs in is a new one each
+         * time. Comparing the instances would make every frame a miss and recompile the same pipeline
+         * for ever; comparing the formats is what the game itself compares, since
+         * {@code RenderPassLayout.equals} reads its compatibility key and that key covers formats and
+         * attachment indices and no name.
+         */
+        private record CompiledKey(RenderPipeline pipeline, String subpassKey) {
+        }
+
+        /** The canonical form of a subpass for {@link CompiledKey}: its index and its layout's key. */
+        private static String keyOf(RenderPassLayout.Subpass subpass) {
+                // The layout's own equality is its compatibility key, which is what the game compares
+                // and therefore what decides whether two compiled pipelines are interchangeable.
+                return subpass.index() + "@" + subpass.renderPassLayout().attachmentFormats();
+        }
 
         /**
          * The description each backend pipeline in {@link #COMPILED} was compiled from, by the backend
@@ -125,6 +155,16 @@ public final class GraphicsApi {
         private static final Map<RenderPipeline, RenderPassLayout.Subpass> SUBPASSES =
                         new ConcurrentHashMap<>();
 
+        /** The one pack pipeline prefix, read once. */
+        private static final String PACK_PREFIX = "vitrail:pipeline/pack/";
+
+        /**
+         * One subpass per pass and width. A pack's name and its attachment count are what the layout
+         * is made of, so this is a bounded map over the programs of one chain.
+         */
+        private static final Map<String, RenderPassLayout.Subpass> PACK_SUBPASSES =
+                        new ConcurrentHashMap<>();
+
         /**
          * The shader sources this engine holds for the pipelines it compiled, by the pipeline. A
          * pipeline whose source is filed here is one this engine recompiles where a pass needs it
@@ -143,6 +183,17 @@ public final class GraphicsApi {
         private static final Map<GpuFormat, RenderPassLayout> COLOUR_LAYOUTS =
                         new ConcurrentHashMap<>();
         private static final Map<LayoutKey, RenderPassLayout> COLOUR_AND_DEPTH_LAYOUTS =
+                        new ConcurrentHashMap<>();
+
+        /**
+         * Colour-only layouts a caller asked for by its own list of formats, one per list.
+         * <p>
+         * Held for the reason the two above are: a layout is compared by its compatibility key and a
+         * pass and a pipeline must agree, so the same list has to answer the same instance rather
+         * than a fresh one per call. Held by the formats in order, since that is the whole of what
+         * the key covers.
+         */
+        private static final Map<String, RenderPassLayout.Subpass> FORMAT_SUBPASSES =
                         new ConcurrentHashMap<>();
 
         /** The two formats a colour-and-depth layout was asked for by. */
@@ -264,15 +315,20 @@ public final class GraphicsApi {
          */
         public static void setPipeline(RenderPass pass, RenderPipeline pipeline) {
                 RenderPassLayout.Subpass subpass = pass.activeSubpass();
-                Held held = COMPILED.get(pipeline);
-                CompiledRenderPipeline compiled = held != null && SUBPASSES.get(pipeline) == subpass
-                                ? held.compiled() : null;
+                // What is filed for this subpass first, then what the game holds for the game's own
+                // descriptions, then a compile here for the sources that are this engine's alone.
+                //
+                // The game lookup is safe against the hook that answers it: RenderSystemMixin asks
+                // compiledFor, whose first move is the same filed lookup this line just missed, and
+                // its second is the compile below rather than another ask. So no recursion, and a
+                // pack's pipeline cannot be answered by a cache that never held its source.
+                CompiledRenderPipeline compiled = held(pipeline, subpass);
                 if (compiled == null) {
                         compiled = RenderSystem.getCompiledPipelineNullable(pipeline, subpass);
                 }
 
-                if (compiled == null && ENGINE_SOURCES.containsKey(pipeline)) {
-                        compiled = build(pipeline, subpass);
+                if (compiled == null) {
+                        compiled = compiledFor(pipeline, subpass);
                 }
 
                 if (compiled == null || compiled.isClosed()) {
@@ -303,17 +359,77 @@ public final class GraphicsApi {
          */
         public static @Nullable CompiledRenderPipeline compile(GpuDevice device, RenderPipeline pipeline,
                         @Nullable ShaderSource source) {
+                return compile(device, pipeline, source, (RenderPassLayout.Subpass) null);
+        }
+
+        /**
+         * The same, against the subpass the caller's pass really opens.
+         * <p>
+         * <strong>26.4 needs this and the two older games did not.</strong> The game matches a
+         * pipeline to the pass it is set in by comparing the two layouts, and a pack's pass takes
+         * its layout from the {@code PassDescriptor} the engine builds for it - same name, same
+         * attachment formats, no depth. A pipeline compiled against any other layout, even one
+         * describing the same number of attachments, is refused by name in
+         * {@code FrontendRenderPass.setPipeline}. So the pass hands its own subpass down.
+         *
+         * @param own the subpass of the pass this pipeline is drawn in, or null to derive one
+         */
+        public static @Nullable CompiledRenderPipeline compile(GpuDevice device, RenderPipeline pipeline,
+                        @Nullable ShaderSource source, RenderPassLayout.@Nullable Subpass own) {
                 if (source == null) {
-                        return RenderSystem.getCompiledPipelineNullable(pipeline, subpassFor(pipeline));
+                        RenderPassLayout.Subpass subpass = own != null ? own : subpassFor(pipeline);
+                        return RenderSystem.getCompiledPipelineNullable(pipeline, subpass);
                 }
 
                 ENGINE_SOURCES.put(pipeline, source);
-                Held held = COMPILED.get(pipeline);
-                if (held != null && SUBPASSES.get(pipeline) == subpassFor(pipeline)) {
+                RenderPassLayout.Subpass subpass = own != null ? own : subpassFor(pipeline);
+                Held held = COMPILED.get(new CompiledKey(pipeline, keyOf(subpass)));
+                if (held != null) {
                         return held.compiled();
                 }
 
-                return build(pipeline, subpassFor(pipeline));
+                return build(pipeline, subpass);
+        }
+
+        /**
+         * The same, for a caller that knows the pass shape and has no pass to ask.
+         * <p>
+         * <strong>What the seed needs and what a derivation gets wrong.</strong> A program compiled
+         * before the pass that draws it exists has no {@code activeSubpass} to be asked, and the
+         * shape of that pass is not readable off the description: the backend sizes the blend-state
+         * array from the subpass while filling it from the pipeline's own colour states, so a seed
+         * declaring one target compiled against the game's colour-and-depth layout is an index out of
+         * bounds out of the driver call, and the {@code PackChain} that catches it stops the pack.
+         * <p>
+         * The formats are the colour attachments of that pass in order, with no depth attachment,
+         * which is the shape both of the seed's passes are opened with.
+         *
+         * @param formats the format of each colour attachment of the pass, in the pipeline's own
+         *                order; a null or empty array falls back to the derived subpass
+         */
+        public static @Nullable CompiledRenderPipeline compile(GpuDevice device, RenderPipeline pipeline,
+                        @Nullable ShaderSource source, GpuFormat @Nullable [] formats) {
+                if (formats == null || formats.length == 0) {
+                        return compile(device, pipeline, source, (RenderPassLayout.Subpass) null);
+                }
+
+                return compile(device, pipeline, source, subpassOf(formats));
+        }
+
+        /**
+         * The one subpass of a colour-only layout carrying these formats, held per set so that the
+         * passes and the pipelines compiled for them agree on the instance the game compares.
+         */
+        private static RenderPassLayout.Subpass subpassOf(GpuFormat[] formats) {
+                String key = java.util.Arrays.toString(formats);
+                return FORMAT_SUBPASSES.computeIfAbsent(key, ignored -> {
+                        RenderPassLayout layout = formats.length == 1
+                                        ? RenderPassLayout.simple("Vitrail colour pass", formats[0])
+                                        : RenderPassLayout.simple("Vitrail colour pass", formats[0],
+                                                        java.util.Arrays.copyOfRange(formats, 1, formats.length));
+
+                        return layout.subpass(0);
+                });
         }
 
         /**
@@ -341,29 +457,133 @@ public final class GraphicsApi {
                         throw e;
                 }
 
+                CompiledKey key = new CompiledKey(pipeline, keyOf(subpass));
+
                 if (built == null) {
                         // The refusal is kept, as 26.3 kept one: a pipeline the pack broke is not
                         // compiled again every frame.
-                        COMPILED.put(pipeline, new Held(null));
+                        Held previous = COMPILED.put(key, new Held(null));
                         SUBPASSES.put(pipeline, subpass);
+                        release(previous, null);
                         return null;
                 }
 
-                COMPILED.put(pipeline, new Held(built));
+                // Filed under this description AND this subpass, so a compile for another pass does
+                // not displace it: the terrain is drawn in the shadow pass and in the camera pass, and
+                // kept one per description the two took turns destroying each other's pipeline, which
+                // the player saw as a flicker. What is displaced here is only the same pair compiled
+                // again after a resource reload, and that copy is closed by name rather than left to
+                // the collector, a backend pipeline owning a Vulkan object.
+                Held previous = COMPILED.put(key, new Held(built));
                 SUBPASSES.put(pipeline, subpass);
+                release(previous, built);
                 describe(pipeline, built);
                 return built;
         }
 
         /**
-         * The subpass a pipeline last ran in, or the probe where it has run in none: the shape the
-         * game itself precompiles its own pipelines against, which is the likeliest one a pipeline of
-         * the game's will be drawn in.
+         * Lets go of what a description used to hold, unless it is what it holds now.
+         * <p>
+         * Recompiling one description for a second subpass is ordinary on this game and not a rare
+         * path: the same terrain program is drawn in the shadow pass and in the camera pass, and the
+         * two do not carry the same attachments. The description is the map's key, so the second
+         * compile displaces the first, and the displaced one has to be closed by name somewhere -
+         * 26.2's device closed everything through one cache that this engine no longer shares.
+         */
+        private static void release(@Nullable Held previous, @Nullable CompiledRenderPipeline kept) {
+                if (previous == null || previous.compiled() == null || previous.compiled() == kept) {
+                        return;
+                }
+
+                undescribe(previous.compiled());
+                previous.compiled().close();
+        }
+
+        /**
+         * The subpass this pipeline is compiled against: the one it was last filed with, or one
+         * carrying as many colour attachments as the pipeline writes.
+         * <p>
+         * <strong>The 26.4 half, and it is a refusal rather than a preference.</strong> 26.4's
+         * {@code VulkanRenderPipeline.compile} allocates its
+         * {@code VkPipelineColorBlendAttachmentState} array from
+         * {@code subpass().colorAttachments().size()} and fills it by walking
+         * {@code colorTargetStates()}; the two disagreeing is an index out of bounds thrown out of
+         * the driver call and into {@link PackChain}, which stops the pack. A pack's
+         * {@code DRAWBUFFERS:0,6,4} writes three, and the game's own {@code COLOR_DEPTH} carries one,
+         * so a pass was compiled against a layout one attachment wide while declaring three.
+         * <p>
+         * The depth attachment is kept, and every colour attachment is the game's own RGBA8, which is
+         * what 26.3 built for the same pipelines; the format the pack writes is settled by the pass
+         * it is drawn into, not by this description.
          */
         public static RenderPassLayout.Subpass subpassFor(RenderPipeline pipeline) {
-                RenderPassLayout.Subpass subpass = SUBPASSES.get(pipeline);
-                return subpass != null ? subpass : RenderPassLayouts.COLOR_DEPTH.subpass(0);
+                RenderPassLayout.Subpass filed = SUBPASSES.get(pipeline);
+                if (filed != null) {
+                        return filed;
+                }
+
+                String location = pipeline.getLocation().toString();
+                if (location.startsWith(PACK_PREFIX)) {
+                        return packSubpass(location, pipeline.getColorTargetStates().size());
+                }
+
+                // An engine pass of its own, which is opened by {@link #openPass} and therefore
+                // carries exactly what that opens: one colour attachment, or one colour and one
+                // depth. 26.4 sizes the blend-state array from the subpass and fills it from the
+                // pipeline, so answering with the game's COLOR_DEPTH for a pipeline that declares a
+                // single target is an index out of bounds thrown out of the driver call and into the
+                // chain, which stops the pack. The seed is that pipeline: it writes one target and
+                // its pass is opened colour-only, so the layout has to be colour-only too.
+                int colours = Math.max(1, pipeline.getColorTargetStates().size());
+                if (colours == 1) {
+                        return layout(GpuFormat.RGBA8_UNORM).subpass(0);
+                }
+
+                return packSubpass(location, colours);
         }
+
+        /**
+         * The subpass a pack's pipeline is compiled against when the caller has no pass to ask.
+         * <p>
+         * <strong>This is a fallback and never the answer that matters.</strong> A pack's pass takes
+         * its layout from the {@code PassDescriptor} the engine builds for it on the frame that draws
+         * it, and which attachments that descriptor carries is a fact of that instant: the depth
+         * attachment is present only where the renderer held one, and each colour slot carries the
+         * format its target was really allocated as. Nothing readable from the description alone can
+         * reproduce that, so {@link #compiledFor(RenderPipeline, RenderPass)} asks the pass instead
+         * and is what every road that has one takes.
+         * <p>
+         * What is left here is the warm-up: {@code AheadCompiler} builds a pipeline on a worker
+         * before any pass exists, and this is the shape it guesses with. The guess is then corrected
+         * rather than trusted, because {@code held} matches on the subpass: the first draw compiles
+         * again for the real one and the guess is left behind, which costs one compile per pipeline
+         * on the first frame and nothing after it.
+         * <p>
+         * The label is not part of the comparison. 26.4 compares two layouts by their compatibility
+         * key, which is attachment formats and attachment indices; {@code RenderPassLayout.equals}
+         * reads no name at all. Building the name the same way is still done, so that the line the
+         * game prints when it does refuse a pair says something a reader can act on.
+         */
+        private static RenderPassLayout.Subpass packSubpass(String location, int colours) {
+                // vitrail:pipeline/pack/<load>/<path>
+                String rest = location.substring(PACK_PREFIX.length());
+                int afterLoad = rest.indexOf('/');
+                String path = afterLoad < 0 ? rest : rest.substring(afterLoad + 1);
+                int width = Math.max(1, colours);
+
+                return PACK_SUBPASSES.computeIfAbsent(width + " " + path, key -> {
+                        GpuFormat[] formats = new GpuFormat[width];
+                        java.util.Arrays.fill(formats, GpuFormat.RGBA8_UNORM);
+
+                        RenderPassLayout layout = width == 1
+                                        ? RenderPassLayout.simple("Vitrail " + path, formats[0])
+                                        : RenderPassLayout.simple("Vitrail " + path, formats[0],
+                                                        java.util.Arrays.copyOfRange(formats, 1, width));
+
+                        return layout.subpass(0);
+                });
+        }
+
 
         /** Whether a compiled pipeline can be drawn with. */
         public static boolean valid(@Nullable CompiledRenderPipeline compiled) {
@@ -379,11 +599,12 @@ public final class GraphicsApi {
          *         owns what it offered
          */
         static boolean adopt(RenderPipeline pipeline, CompiledRenderPipeline compiled) {
-                if (COMPILED.putIfAbsent(pipeline, new Held(compiled)) != null) {
+                RenderPassLayout.Subpass subpass = subpassFor(pipeline);
+                if (COMPILED.putIfAbsent(new CompiledKey(pipeline, keyOf(subpass)), new Held(compiled)) != null) {
                         return false;
                 }
 
-                SUBPASSES.putIfAbsent(pipeline, subpassFor(pipeline));
+                SUBPASSES.putIfAbsent(pipeline, subpass);
                 describe(pipeline, compiled);
                 return true;
         }
@@ -395,8 +616,15 @@ public final class GraphicsApi {
          * compiled again from the game's sources, which hold none of it.
          */
         public static @Nullable CompiledRenderPipeline held(RenderPipeline pipeline) {
-                Held held = COMPILED.get(pipeline);
-                return held == null ? null : held.compiled();
+                // Any subpass will do, and the first one found: this answers "has this engine compiled
+                // it at all", asked by a hook that has no pass to name.
+                for (Map.Entry<CompiledKey, Held> entry : COMPILED.entrySet()) {
+                        if (entry.getKey().pipeline().equals(pipeline)) {
+                                return entry.getValue().compiled();
+                        }
+                }
+
+                return null;
         }
 
         /**
@@ -406,8 +634,8 @@ public final class GraphicsApi {
          */
         public static @Nullable CompiledRenderPipeline held(RenderPipeline pipeline,
                         RenderPassLayout.Subpass subpass) {
-                Held held = COMPILED.get(pipeline);
-                return held != null && SUBPASSES.get(pipeline) == subpass ? held.compiled() : null;
+                Held held = COMPILED.get(new CompiledKey(pipeline, keyOf(subpass)));
+                return held == null ? null : held.compiled();
         }
 
         /** The description a backend pipeline of this engine was compiled from, or null. */
@@ -445,11 +673,56 @@ public final class GraphicsApi {
          * The compiled pipeline to set for a description: this engine's where it compiled one, the
          * game's otherwise. The game's lookup wants a subpass, and the one a pipeline last ran in is
          * the likeliest, so that is the one asked with.
+         * <p>
+         * <strong>Only for a call that has no pass to ask.</strong> Where the caller holds the pass
+         * the pipeline is about to be set in, {@link #compiledFor(RenderPipeline, RenderPass)} is the
+         * answer, and it is a different question: this one derives a subpass from the description,
+         * which 26.4 compares against the pass's own and refuses by name where they differ.
          */
         public static @Nullable CompiledRenderPipeline compiledFor(RenderPipeline pipeline) {
                 CompiledRenderPipeline ours = held(pipeline);
                 return ours != null ? ours
                                 : RenderSystem.getCompiledPipelineNullable(pipeline, subpassFor(pipeline));
+        }
+
+        /**
+         * The compiled pipeline to set for a description <em>in this pass</em>, compiled against the
+         * subpass that pass is really running in.
+         * <p>
+         * <strong>This is what 26.4 makes mandatory and what deriving one cannot answer.</strong> A
+         * pack's pass takes its layout from the {@code PassDescriptor} the engine builds for it, and
+         * that descriptor is built from the views the caller happens to hold on that frame: the
+         * depth attachment is there when the renderer had one and absent when it did not (the far
+         * terrain asks for one both ways), and every colour slot carries the format its target was
+         * really allocated as. So the layout a pipeline must agree with is a fact of the instant, not
+         * of the description, and {@code FrontendRenderPass.setPipeline} compares the two before
+         * anything is drawn. A pipeline compiled against a subpass derived from the description is
+         * that comparison failing in the middle of a frame.
+         * <p>
+         * The pass is the only honest source, which is why it is the parameter. What it answers is
+         * honoured rather than second-guessed: a pipeline this engine compiled for another subpass is
+         * compiled again for this one, filed under it, and the next frame finds it as a lookup.
+         */
+        public static @Nullable CompiledRenderPipeline compiledFor(RenderPipeline pipeline, RenderPass pass) {
+                return compiledFor(pipeline, pass.activeSubpass());
+        }
+
+        /** The same, for a caller that already holds the subpass of the pass it will set in. */
+        public static @Nullable CompiledRenderPipeline compiledFor(RenderPipeline pipeline,
+                        RenderPassLayout.Subpass subpass) {
+                // Matched on the subpass and not on the description alone: what was filed for another
+                // one is a pipeline this pass will refuse, and handing it back is the crash this
+                // overload exists to stop.
+                CompiledRenderPipeline ours = held(pipeline, subpass);
+                if (ours != null) {
+                        return ours;
+                }
+
+                // Compiled here for the subpass at hand where these sources are this engine's. Not
+                // routed through RenderSystem.getCompiledPipelineNullable: that call is hooked back
+                // into this very method ({@code RenderSystemMixin}), so asking it would recurse, and
+                // it could not answer anyway - a pack's sources are not in the game's cache.
+                return ENGINE_SOURCES.containsKey(pipeline) ? build(pipeline, subpass) : null;
         }
 
         private static void undescribe(@Nullable CompiledRenderPipeline compiled) {
@@ -467,10 +740,20 @@ public final class GraphicsApi {
          * it again. Safe at any instant, the destruction queuing behind whatever still records it.
          */
         public static void forget(RenderPipeline pipeline) {
-                Held held = COMPILED.remove(pipeline);
-                if (held != null && held.compiled() != null) {
-                        undescribe(held.compiled());
-                        held.compiled().close();
+                // Every subpass of it, since one description may now hold a pipeline per pass.
+                for (Iterator<Map.Entry<CompiledKey, Held>> entries = COMPILED.entrySet().iterator();
+                                entries.hasNext();) {
+                        Map.Entry<CompiledKey, Held> entry = entries.next();
+                        if (!entry.getKey().pipeline().equals(pipeline)) {
+                                continue;
+                        }
+
+                        entries.remove();
+                        CompiledRenderPipeline compiled = entry.getValue().compiled();
+                        if (compiled != null) {
+                                undescribe(compiled);
+                                compiled.close();
+                        }
                 }
         }
 
@@ -486,14 +769,15 @@ public final class GraphicsApi {
                 int ofThePack = 0;
                 int carried = 0;
 
-                Iterator<Map.Entry<RenderPipeline, Held>> held = COMPILED.entrySet().iterator();
+                Iterator<Map.Entry<CompiledKey, Held>> held = COMPILED.entrySet().iterator();
                 while (held.hasNext()) {
-                        Map.Entry<RenderPipeline, Held> entry = held.next();
-                        boolean pack = ofAPack(entry.getKey());
+                        Map.Entry<CompiledKey, Held> entry = held.next();
+                        RenderPipeline pipeline = entry.getKey().pipeline();
+                        boolean pack = ofAPack(pipeline);
                         if (pack) {
                                 ofThePack++;
                                 if (KEEP_ACROSS_RELOAD && live != null
-                                                && entry.getKey().getLocation().getPath().startsWith(live)) {
+                                                && pipeline.getLocation().getPath().startsWith(live)) {
                                         carried++;
                                         continue;
                                 }

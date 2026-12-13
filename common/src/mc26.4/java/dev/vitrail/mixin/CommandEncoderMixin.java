@@ -101,16 +101,6 @@ public abstract class CommandEncoderMixin {
 		PassTimings.censusClear();
 	}
 
-	@Inject(method = "clearColorAndDepthTextures("
-			+ "Lcom/mojang/renderpearl/api/textures/GpuTexture;Lorg/joml/Vector4fc;"
-			+ "Lcom/mojang/renderpearl/api/textures/GpuTexture;DIIIII)V",
-			at = @At("HEAD"), require = 1)
-	private void vitrail$clearColourAndDepthRegion(CallbackInfo ci) {
-		LevelPass.suspendCurrent();
-		GeometryHold.flush(() -> "a texture clear");
-		PassTimings.censusClear();
-	}
-
 	/**
 	 * A fence is refused inside a pass like a copy is. The shadow casters' storage recycles its
 	 * staged vertex buffers behind one at the end of the walk, and where the pack drew the last
@@ -147,16 +137,14 @@ public abstract class CommandEncoderMixin {
 	@Inject(method = {
 			"writeToBuffer(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Ljava/nio/ByteBuffer;)V",
 			"copyToBuffer(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;)V",
-			"writeToTexture(Lcom/mojang/renderpearl/api/textures/GpuTexture;Lcom/mojang/blaze3d/platform/NativeImage;"
-					+ "IIII)V",
 			"writeToTexture(Lcom/mojang/renderpearl/api/textures/GpuTexture;Ljava/nio/ByteBuffer;IIIIII)V",
 			"copyBufferToTexture(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;IIII"
 					+ "Lcom/mojang/renderpearl/api/textures/GpuTexture;IIIIII)V",
 			"copyTextureToBuffer(Lcom/mojang/renderpearl/api/textures/GpuTexture;Lcom/mojang/renderpearl/api/buffers/GpuBuffer;"
-					+ "JLjava/lang/Runnable;I)V",
+					+ "JI)V",
 			"copyTextureToBuffer(Lcom/mojang/renderpearl/api/textures/GpuTexture;Lcom/mojang/renderpearl/api/buffers/GpuBuffer;"
-					+ "JLjava/lang/Runnable;IIIII)V"},
-			at = @At("HEAD"), require = 7)
+					+ "JIIIII)V"},
+			at = @At("HEAD"), require = 6)
 	private void vitrail$transfer(CallbackInfo ci) {
 		LevelPass.suspendCurrent();
 		GeometryHold.flushIdle(() -> "a buffer or texture transfer");
