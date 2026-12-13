@@ -20,6 +20,15 @@ package dev.vitrail.platform;
  */
 public final class PatchedMethods {
 
+	/**
+	 * {@code LevelRenderer.addSkyPass} on 26.4, where neither the camera state nor the model view is
+	 * an argument any more: the method reads the camera out of the frame it is handed, and NeoForge
+	 * widens it no longer. The 26.2 and 26.3 shapes stay below for the versions that have them.
+	 */
+	public static final String SKY_PASS_26_4 =
+			"addSkyPass(Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;"
+					+ "Lcom/mojang/blaze3d/buffers/GpuBufferSlice;)V";
+
 	/** {@code LevelRenderer.addSkyPass}, as the bare game declares it. */
 	public static final String SKY_PASS =
 			"addSkyPass(Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;"

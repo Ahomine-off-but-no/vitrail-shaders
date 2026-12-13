@@ -18,6 +18,8 @@ import dev.vitrail.render.storage.StorageBuffers;
 import dev.vitrail.render.storage.StorageImages;
 import org.lwjgl.vulkan.VK12;
 import org.lwjgl.vulkan.VkCommandBuffer;
+import org.lwjgl.vulkan.VkDevice;
+import org.lwjgl.vulkan.VkCopyDescriptorSet;
 import org.lwjgl.vulkan.VkDescriptorBufferInfo;
 import org.lwjgl.vulkan.VkDescriptorImageInfo;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
@@ -59,6 +61,10 @@ public abstract class VulkanRenderPassMixin {
 	@Shadow
 	@Final
 	private VulkanDevice device;
+
+	/** The Vulkan command buffer the pass records into. */
+	@Shadow
+	private native VkCommandBuffer commandBuffer();
 
 	/** The backend pipeline the set below answers for, so that the set is asked once per pipeline. */
 	@Unique
@@ -164,25 +170,33 @@ public abstract class VulkanRenderPassMixin {
 	}
 
 	/**
-	 * Allocates and binds a set carrying the writes the push was handed, the rewrites above
+	 * Allocates and binds a set carrying the writes the update was handed, the rewrites above
 	 * included, where the pipeline's layout was created without the push flag. Every other draw
-	 * pushes as the game does.
+	 * updates and binds as the game does.
+	 * <p>
+	 * <strong>The 26.4 half.</strong> The renderer stopped pushing: the set is allocated by the
+	 * encoder, filled with {@code vkUpdateDescriptorSets} and bound with
+	 * {@code vkCmdBindDescriptorSets}, because this game's descriptor-set layouts carry no push flag
+	 * to take off. So the hook moves onto the update, which is the call that carries the writes, and
+	 * the bind beside it is the game's own in the ordinary case.
 	 */
 	@WrapOperation(method = "pushDescriptors", require = 1,
 			at = @At(value = "INVOKE",
-					target = "Lorg/lwjgl/vulkan/KHRPushDescriptor;vkCmdPushDescriptorSetKHR("
-							+ "Lorg/lwjgl/vulkan/VkCommandBuffer;IJI"
-							+ "Lorg/lwjgl/vulkan/VkWriteDescriptorSet$Buffer;)V"))
-	private void vitrail$pushOrBind(VkCommandBuffer commands, int bindPoint, long layout, int set,
-			VkWriteDescriptorSet.Buffer writes, Operation<Void> original) {
+					target = "Lorg/lwjgl/vulkan/VK12;vkUpdateDescriptorSets("
+							+ "Lorg/lwjgl/vulkan/VkDevice;"
+							+ "Lorg/lwjgl/vulkan/VkWriteDescriptorSet$Buffer;"
+							+ "Lorg/lwjgl/vulkan/VkCopyDescriptorSet$Buffer;)V"))
+	private void vitrail$pushOrBind(VkDevice device, VkWriteDescriptorSet.Buffer writes,
+			VkCopyDescriptorSet.Buffer copies, Operation<Void> original) {
 		long setLayout = this.pipeline == null ? 0L
 				: ((VulkanRenderPipelineAccessor) (Object) this.pipeline).vitrail$setLayout();
 		if (WideSamplerSets.allocated(setLayout)) {
-			WideSamplerSets.bind(this.encoder, commands, bindPoint, layout, set, setLayout, writes);
+			WideSamplerSets.bind(this.encoder, this.commandBuffer(), 0,
+					this.pipeline.pipelineLayout(), 0, setLayout, writes);
 			return;
 		}
 
-		original.call(commands, bindPoint, layout, set, writes);
+		original.call(device, writes, copies);
 	}
 
 	@Unique

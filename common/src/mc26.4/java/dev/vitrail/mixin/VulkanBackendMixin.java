@@ -184,7 +184,7 @@ public abstract class VulkanBackendMixin {
 	private static final String GEOMETRY = "a program shipping a geometry stage is refused unless "
 			+ "that stage only hands each corner on, which is folded into the fragment stage";
 
-	@WrapOperation(method = "createDevice(Lcom/mojang/renderpearl/api/device/GpuDebugOptions;)"
+	@WrapOperation(method = "createDevice(Ljava/lang/String;ILcom/mojang/renderpearl/api/device/GpuDebugOptions;)"
 			+ "Lcom/mojang/renderpearl/api/device/GpuDevice;", require = 1,
 			at = @At(value = "INVOKE",
 					target = "Lcom/mojang/renderpearl/backend/vulkan/VulkanBackend;createDevice("

@@ -2,7 +2,6 @@ package dev.vitrail.mixin;
 
 import dev.vitrail.screen.CompileCard;
 
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.Hud;
 
@@ -25,8 +24,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class HudCompileIconMixin {
 
 	@Inject(method = "extractRenderState", at = @At("TAIL"), require = 1)
-	private void vitrail$compileIcon(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker,
-			CallbackInfo callback) {
+	private void vitrail$compileIcon(GuiGraphicsExtractor graphics, CallbackInfo callback) {
 		CompileCard.extract(graphics);
 	}
 }

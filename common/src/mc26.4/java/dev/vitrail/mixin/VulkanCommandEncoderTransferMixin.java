@@ -61,7 +61,7 @@ public abstract class VulkanCommandEncoderTransferMixin {
 	}
 
 	@Inject(method = "copyTextureToBuffer(Lcom/mojang/renderpearl/api/textures/GpuTexture;"
-			+ "Lcom/mojang/renderpearl/api/buffers/GpuBuffer;JLjava/lang/Runnable;IIIII)V", at = @At("HEAD"))
+			+ "Lcom/mojang/renderpearl/api/buffers/GpuBuffer;JIIIII)V", at = @At("HEAD"))
 	private void vitrail$copyTextureToBuffer(CallbackInfo ci) {
 		TransferProbe.seen("copyTextureToBuffer", vitrail$open());
 	}
@@ -87,12 +87,6 @@ public abstract class VulkanCommandEncoderTransferMixin {
 			+ "Lorg/joml/Vector4fc;Lcom/mojang/renderpearl/api/textures/GpuTexture;D)V", at = @At("HEAD"))
 	private void vitrail$clearColorAndDepthTextures(CallbackInfo ci) {
 		TransferProbe.seen("clearColorAndDepthTextures", vitrail$open());
-	}
-
-	@Inject(method = "clearColorAndDepthTextures(Lcom/mojang/renderpearl/api/textures/GpuTexture;"
-			+ "Lorg/joml/Vector4fc;Lcom/mojang/renderpearl/api/textures/GpuTexture;DIIIII)V", at = @At("HEAD"))
-	private void vitrail$clearColorAndDepthRegion(CallbackInfo ci) {
-		TransferProbe.seen("clearColorAndDepthTextures (region)", vitrail$open());
 	}
 
 	@Inject(method = "createRenderPass(Lcom/mojang/renderpearl/api/commands/RenderPassDescriptor;)"

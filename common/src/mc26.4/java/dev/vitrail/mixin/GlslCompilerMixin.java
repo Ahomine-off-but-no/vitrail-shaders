@@ -6,9 +6,8 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.blaze3d.pipeline.ShaderSource;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
-import com.mojang.renderpearl.api.pipeline.SpvModule;
+import com.mojang.renderpearl.api.device.DeviceInfo;
 import com.mojang.blaze3d.pipeline.GlslCompiler;
-import com.mojang.renderpearl.frontend.shaders.SPIRVModule;
 import dev.vitrail.cache.ModuleCache;
 import dev.vitrail.glsl.LoadClock;
 import dev.vitrail.render.PackNames;
@@ -73,10 +72,10 @@ public abstract class GlslCompilerMixin {
 	@WrapOperation(method = "compileToSpv", require = 1,
 			at = @At(value = "INVOKE",
 					target = "Lcom/mojang/blaze3d/pipeline/GlslCompiler;"
-							+ "createBaseShaderOptions()J"))
-	private long vitrail$legacyOptions(GlslCompiler compiler, Operation<Long> original,
-			@Local(argsOnly = true, ordinal = 0) String name) {
-		long options = original.call(compiler);
+							+ "createBaseShaderOptions(Lcom/mojang/renderpearl/api/device/DeviceInfo;)J"))
+	private long vitrail$legacyOptions(GlslCompiler compiler, DeviceInfo deviceInfo,
+			Operation<Long> original, @Local(argsOnly = true, ordinal = 0) String name) {
+		long options = original.call(compiler, deviceInfo);
 		if (RawLocals.ours(debugName(name))) {
 			Shaderc.shaderc_compile_options_set_auto_map_locations(options, true);
 			Shaderc.shaderc_compile_options_add_macro_definition(options, "gl_VertexID",
@@ -89,40 +88,22 @@ public abstract class GlslCompilerMixin {
 	}
 
 	/**
-	 * Between shaderc and the module, on the copy the game made of the compiler's output: every
-	 * variable the pack can read before writing gets the zero it reads under Iris, and the names
-	 * MoltenVK chokes on go. {@link RawLocals} and {@link PackNames} carry the switches and the why.
-	 * Each pass frees the buffer it replaces, so one buffer reaches the module, which frees it.
-	 */
-	@WrapOperation(method = "compileToSpv", require = 1,
-			at = @At(value = "NEW",
-					target = "com/mojang/renderpearl/frontend/shaders/SPIRVModule"))
-	private SPIRVModule vitrail$zeroLocals(ByteBuffer spirv, ShaderType type,
-			Operation<SPIRVModule> original, @Local(argsOnly = true, ordinal = 0) String name) {
-		String filename = debugName(name);
-		ByteBuffer patched = PackNames.patch(filename, RawLocals.patch(filename, spirv));
-		SPIRVModule module = original.call(patched, type);
-		// Read off the words the module was just made of, which it now owns and frees at its
-		// close, and before anything has asked for its reflection.
-		SamplerReach.narrow(filename, patched, module);
-
-		return module;
-	}
-
-	/**
-	 * Serves the unit from {@link ModuleCache} where it holds it, and otherwise compiles it, counts
-	 * it and keeps what came out, all under the state of the zero pass taken once at the head, so a
-	 * load flipping the switch meanwhile cannot patch one unit under two states nor store one
-	 * state's words under the other's key.
+	 * Serves the unit's words from {@link ModuleCache} where it holds them, and otherwise compiles
+	 * it, patches it and keeps what came out, all under the state of the zero pass taken once at the
+	 * head, so a load flipping the switch meanwhile cannot patch one unit under two states nor store
+	 * one state's words under the other's key.
 	 * <p>
-	 * A served unit is made into a module here, as the compiler makes one, and handed the samplers
-	 * its reflection leaves out, as a compiled one is where it is made: the words are the same
-	 * either way, so the reach read off them is too. The debug name is not keyed, carrying the load
-	 * number the disk key must not see.
+	 * <strong>The 26.4 half.</strong> This method hands back the words themselves, not a module:
+	 * {@code SPIRVModule} is built by {@code GpuDevice.createSpvModule}, which the pipeline builder
+	 * calls with what comes out of here, and that call is where {@code SPIRVModuleMixin} reads them.
+	 * So the zeroes and the stripped names are written here, on the copy the compiler made, before
+	 * anything reflects; the module is patched again where it is made, from the same words, which is
+	 * what keeps a served unit and a compiled one indistinguishable.
 	 */
 	@WrapMethod(method = "compileToSpv", require = 1)
-	private SpvModule vitrail$module(String name, String source, ShaderType type,
-			ShaderDefines defines, ShaderSource shaderSource, Operation<SpvModule> original) {
+	private ByteBuffer vitrail$module(String name, String source, ShaderType type,
+			ShaderDefines defines, ShaderSource shaderSource, DeviceInfo deviceInfo,
+			Operation<ByteBuffer> original) {
 		long began = System.nanoTime();
 		RawLocals.begin();
 		try {
@@ -130,20 +111,18 @@ public abstract class GlslCompilerMixin {
 			String key = ModuleCache.keyOf(source, type.name(), vitrail$defines(defines));
 			ByteBuffer served = ModuleCache.lookup(key);
 			if (served != null) {
-				SPIRVModule module = new SPIRVModule(filename, served, type, "main");
-				SamplerReach.narrow(filename, served, module);
-
-				return module;
+				return served;
 			}
 
 			// Counted before the call and not after it: a unit a pack broke throws out of the
 			// compile, and counting on the way back would leave that load short by exactly the
 			// units somebody is reading the log to find.
 			ModuleCache.building(filename);
-			SpvModule built = original.call(name, source, type, defines, shaderSource);
-			ModuleCache.store(key, built.spv());
+			ByteBuffer built = original.call(name, source, type, defines, shaderSource, deviceInfo);
+			ByteBuffer patched = PackNames.patch(filename, RawLocals.patch(filename, built));
+			ModuleCache.store(key, patched);
 
-			return built;
+			return patched;
 		} finally {
 			RawLocals.end();
 			LoadClock.module(System.nanoTime() - began);

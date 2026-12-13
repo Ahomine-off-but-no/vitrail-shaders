@@ -119,6 +119,22 @@ public final class GraphicsApi {
                 return device.precompilePipeline(pipeline, source);
         }
 
+        /**
+         * The same, for a caller that knows the pass shape.
+         * <p>
+         * <strong>The formats are ignored here and there is nothing to ignore.</strong> This game asks
+         * the device for a pipeline by its description alone: a compiled pipeline carries no subpass
+         * and no layout is compared before a draw, so a shared caller that has the shape in hand has
+         * no way to say anything this game can use, and none is needed. The parameter exists so that
+         * one call site serves all three games.
+         *
+         * @param formats unused on this game
+         */
+        public static CompiledRenderPipeline compile(GpuDevice device, RenderPipeline pipeline,
+                        @Nullable ShaderSource source, GpuFormat @Nullable [] formats) {
+                return compile(device, pipeline, source);
+        }
+
         /** Whether a compiled pipeline can be drawn with. */
         public static boolean valid(@Nullable CompiledRenderPipeline compiled) {
                 return compiled != null && compiled.isValid();
